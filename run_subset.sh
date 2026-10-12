@@ -16,7 +16,7 @@
 #   ./run_subset.sh infer            # hanya inferensi
 #   ./run_subset.sh eval             # hanya evaluasi
 #
-# Variabel lingkungan: DEVICE, DTYPE, NUM_EXAMPLES, FORCE, DRY_RUN, BERT_MODEL
+# Variabel lingkungan: DEVICE, DTYPE, NUM_EXAMPLES, FORCE, DRY_RUN, BERT_MODEL, MODELS, SIMS
 #
 # CATATAN RESUME:
 #   Inferensi menulis hasil secara inkremental ke file `.part` lalu di-rename
@@ -38,6 +38,13 @@ TEST_CSV="dataset/test.csv"
 TRAIN_CSV="dataset/train.csv"
 
 SIM_FUNCTIONS=(cosine dot euclidean manhattan)
+
+# Override subset similarity via env SIMS (dipisah spasi), mis. SIMS="cosine"
+# atau SIMS="cosine manhattan". Berguna bila tiap similarity dijalankan di session
+# Kaggle terpisah (tiap session cukup 1 similarity, tidak kelebihan limit ~9 jam).
+if [ -n "${SIMS:-}" ]; then
+  read -ra SIM_FUNCTIONS <<< "$SIMS"
+fi
 
 # Subset model: "repo:HuggingFace -> slug_nama_file" (dipisah ':').
 # Bisa di-override lewat env MODELS (entri dipisah koma), mis. untuk SATU model:
