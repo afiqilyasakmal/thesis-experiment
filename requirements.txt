@@ -25,3 +25,7 @@ huggingface_hub
 sentence-transformers==3.0.0
 # Skema output terstruktur untuk Eksperimen 3 (llm_inference/schema.py).
 pydantic>=2
+# Tokenizer SentencePiece (dibutuhkan Mistral-7B-Instruct) + protobuf-nya.
+# Tanpa ini, AutoTokenizer untuk Mistral gagal: "requires the protobuf library".
+sentencepiece
+protobuf
