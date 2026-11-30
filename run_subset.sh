@@ -33,6 +33,14 @@ NUM_EXAMPLES="${NUM_EXAMPLES:-5}"
 BERT_MODEL="${BERT_MODEL:-indobenchmark/indobert-large-p2}"
 FORCE="${FORCE:-0}"
 DRY_RUN="${DRY_RUN:-0}"
+# OUTPUT_MODE=structured -> Eksperimen 3 (Pydantic + constrained decoding), hasil di output_pydantic/
+OUTPUT_MODE="${OUTPUT_MODE:-free}"
+case "$OUTPUT_MODE" in
+  free)       DEFAULT_OUT_DIR="output" ;;
+  structured) DEFAULT_OUT_DIR="output_pydantic" ;;
+  *) echo "OUTPUT_MODE harus 'free' atau 'structured' (sekarang: $OUTPUT_MODE)" >&2; exit 2 ;;
+esac
+OUT_DIR="${OUT_DIR:-$DEFAULT_OUT_DIR}"
 
 TEST_CSV="dataset/test.csv"
 TRAIN_CSV="dataset/train.csv"
@@ -113,7 +121,7 @@ step() {
 
 bert_examples_file() { echo "dataset/test_with_example_bert_${1}.jsonl"; }
 
-mkdir -p output
+mkdir -p "$OUT_DIR"
 
 # ---------------------------------------------------------------------------
 # Tahap 0: generate contoh few-shot BERT (4 varian similarity)
@@ -135,13 +143,13 @@ if [ "$RUN_INFER" = "1" ]; then
   for sim in "${SIM_FUNCTIONS[@]}"; do
     for entry in "${MODELS[@]}"; do
       repo="${entry%%:*}"; slug="${entry##*:}"
-      out="output/few_bert_${sim}_${slug}.jsonl"
+      out="${OUT_DIR}/few_bert_${sim}_${slug}.jsonl"
       step "$out" "inferensi BERT-${sim} ${slug}" \
         python llm_inference/main.py \
           --input_file_path "$(bert_examples_file "$sim")" \
           --output_file_path "$out" \
           --prompt_type few --num_examples "$NUM_EXAMPLES" \
-          --model_name "$repo" --device "$DEVICE" --dtype "$DTYPE"
+          --model_name "$repo" --device "$DEVICE" --dtype "$DTYPE" --output_mode "$OUTPUT_MODE"
     done
   done
 fi
@@ -153,13 +161,13 @@ if [ "$RUN_EVAL" = "1" ]; then
   for sim in "${SIM_FUNCTIONS[@]}"; do
     for entry in "${MODELS[@]}"; do
       repo="${entry%%:*}"; slug="${entry##*:}"
-      in="output/few_bert_${sim}_${slug}.jsonl"
-      oj="output/few_bert_${sim}_${slug}_processed.jsonl"
-      oc="output/few_bert_${sim}_${slug}_report.csv"
+      in="${OUT_DIR}/few_bert_${sim}_${slug}.jsonl"
+      oj="${OUT_DIR}/few_bert_${sim}_${slug}_processed.jsonl"
+      oc="${OUT_DIR}/few_bert_${sim}_${slug}_report.csv"
       step "$oc" "evaluasi BERT-${sim} ${slug}" \
         python post_processing/evaluate.py \
           --input_file "$in" --output_jsonl "$oj" --output_csv "$oc" \
-          --prompt_type few --model_name "$repo"
+          --prompt_type few --model_name "$repo" --output_mode "$OUTPUT_MODE"
     done
   done
 fi

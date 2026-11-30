@@ -15,8 +15,10 @@ PERBEDAAN PENTING dengan folder reference/:
 
 import numpy as np
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList
 
+from llm_inference.constrained import TokenTrie, allowed_token_ids, candidate_token_ids
+from llm_inference.schema import CANDIDATE_OUTPUTS
 from trace import trace_input, trace_output, trace_running, trace_start
 
 
@@ -160,4 +162,95 @@ def generate_answer(
         raw = score.detach().cpu().numpy() if device.startswith("cuda") else score.detach().numpy()
         scores.append(float(np.exp(raw)))
 
+    return answer, subtokens, scores
+
+
+# =============================================================================
+# EKSPERIMEN 3 — Output terstruktur (Pydantic) dengan CONSTRAINED DECODING.
+# Tanpa library tambahan: hanya LogitsProcessor bawaan transformers.
+# =============================================================================
+class TrieConstrainedLogitsProcessor(LogitsProcessor):
+    """
+    LogitsProcessor yang memblokir (skor = -inf) semua token yang akan membuat
+    output keluar dari daftar output valid (schema.CANDIDATE_OUTPUTS).
+
+    Dipanggil oleh model.generate() di SETIAP langkah, sebelum token dipilih.
+    Karena decoding tetap greedy, model memilih token dengan skor tertinggi di antara
+    token yang masih diizinkan.
+    """
+
+    def __init__(self, trie: TokenTrie, prompt_length: int, eos_token_id: int):
+        self.trie = trie
+        self.prompt_length = prompt_length
+        self.eos_token_id = eos_token_id
+
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
+        # input_ids berisi prompt + token yang sudah di-generate; batch size = 1.
+        generated = input_ids[0, self.prompt_length:].tolist()
+        allowed = allowed_token_ids(self.trie, generated, self.eos_token_id)
+        mask = torch.full_like(scores, float("-inf"))
+        mask[:, allowed] = 0.0
+        return scores + mask
+
+
+def generate_answer_structured(
+    prompt: str,
+    tokenizer,
+    model,
+    device: str,
+    return_scores: bool = False,
+):
+    """
+    Generasi greedy dengan CONSTRAINED DECODING: output DIJAMIN tepat satu dari
+    schema.CANDIDATE_OUTPUTS, mis. '{"label":"penjaja_seks"}'.
+
+    Perbedaan dengan generate_answer():
+        - ada TrieConstrainedLogitsProcessor yang membatasi token,
+        - max_new_tokens dihitung otomatis (panjang output valid terpanjang + 1 EOS),
+          jadi tidak bergantung pada argumen --max_new_tokens,
+        - jawaban di-decode dengan skip_special_tokens=True (tanpa </s> dll.),
+          karena yang dibutuhkan adalah string JSON bersih untuk divalidasi Pydantic.
+    Hal lain sama: prompt mentah tanpa chat template, do_sample=False (greedy).
+
+    Mengembalikan:
+        - return_scores=False -> str (JSON)
+        - return_scores=True  -> tuple (jawaban, subtoken, probabilitas per subtoken).
+          Probabilitas di sini sudah DINORMALISASI hanya di antara token yang
+          diizinkan, jadi bisa dibaca sebagai keyakinan model memilih label tsb
+          di antara 4 label.
+    """
+    inputs = tokenizer([prompt], return_tensors="pt").to(device)
+    prompt_ids = inputs.input_ids[0].tolist()
+    prompt_length = len(prompt_ids)
+
+    eos_token_id = tokenizer.eos_token_id
+    sequences, _ = candidate_token_ids(tokenizer, prompt, prompt_ids, CANDIDATE_OUTPUTS)
+    trie = TokenTrie(sequences)
+    processor = TrieConstrainedLogitsProcessor(trie, prompt_length, eos_token_id)
+
+    with torch.no_grad():
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=trie.max_len + 1,
+            do_sample=False,  # greedy -> deterministik, sama seperti Eksperimen 1 & 2
+            logits_processor=LogitsProcessorList([processor]),
+            eos_token_id=eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+            return_dict_in_generate=True,
+            output_scores=True,
+        )
+
+    generated_tokens = outputs.sequences[:, prompt_length:]
+    answer = tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)[0].strip()
+
+    if not return_scores:
+        return answer
+
+    transition_scores = model.compute_transition_scores(
+        outputs.sequences, outputs.scores, normalize_logits=True
+    )
+    subtokens, scores = [], []
+    for tok, score in zip(generated_tokens[0], transition_scores[0]):
+        subtokens.append(tokenizer.decode(tok))
+        scores.append(float(np.exp(score.detach().float().cpu().numpy())))
     return answer, subtokens, scores

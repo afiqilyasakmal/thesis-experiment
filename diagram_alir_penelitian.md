@@ -15,6 +15,12 @@ Satu-satunya perbedaan ada di **Tahap 0 (cara memilih contoh few-shot)**.
 
 Diagram ini dirender oleh GitHub, VSCode (dengan ekstensi Mermaid), dan Kaggle.
 
+> **Status:** sudah diimplementasikan di `experiment/`. Hasil ada di
+> `hasil-eksperimen-1/ringkasan_f1.md` (random) dan `hasil-eksperimen-2/ringkasan_f1.md`
+> (SBERT). Skrip otomasi: `run_experiment.sh`, `run_one_model.sh`, `run_subset.sh`
+> (lihat `README.md`). Decoding default `bfloat16`; untuk GPU T4/Kaggle pakai
+> `float16` (`--dtype float16`).
+
 ---
 
 ## Eksperimen 1 — Metode Rafi (random) → Skenario 2 (4 label)
@@ -64,7 +70,7 @@ flowchart LR
 | Seleksi contoh | `random.sample`, K=5 per kelas (mengikuti `reference/get_example/get_example_random.py`) |
 | Model | 5 LLM: Mistral-7B, Llama-3.1-8B, DeepSeek-7B, Qwen2.5-7B, SahabatAI-8B |
 | Mode prompt | zero-shot (input `test.csv`) + few-shot (input `test_with_example.jsonl`) |
-| Decoding | greedy, `max_new_tokens=15`, `bfloat16` |
+| Decoding | greedy, `max_new_tokens=15`, `bfloat16` (T4 → `float16`) |
 | Evaluasi | Macro-F1 (+ precision/recall/F1 per kelas, confusion matrix) |
 
 ---
@@ -91,7 +97,7 @@ flowchart LR
     SIM --> GEN
     GEN --> EX
 
-    subgraph S1["Tahap 1 — Inferensi LLM (4 model)"]
+    subgraph S1["Tahap 1 — Inferensi LLM (5 model)"]
         MN["llm_inference/main.py<br/>greedy · max_new_tokens=15 · bfloat16"]
         F[("output/few_bert_*.jsonl<br/>hasil few-shot per fungsi & model")]
     end
@@ -114,9 +120,9 @@ flowchart LR
 |---|---|
 | Data | Sama dengan Eksperimen 1 (4 label) |
 | Seleksi contoh | Sentence-BERT `indobert-large-p2`, 4 fungsi similaritas (cosine, dot, euclidean, manhattan), K=5 per kelas paling mirip |
-| Model | 4 LLM (Alvaro: tanpa DeepSeek): Mistral-7B, Llama-3.1-8B, Qwen2.5-7B, SahabatAI-8B |
+| Model | 5 LLM: Mistral-7B, Llama-3.1-8B, DeepSeek-7B, Qwen2.5-7B, SahabatAI-8B (Alvaro asli 4, tanpa DeepSeek) |
 | Mode prompt | few-shot saja (4 fungsi similaritas × model) |
-| Decoding | greedy, `max_new_tokens=15`, `bfloat16` |
+| Decoding | greedy, `max_new_tokens=15`, `bfloat16` (T4 → `float16`) |
 | Evaluasi | Macro-F1 (+ perbandingan antar fungsi similaritas) |
 
 ---
@@ -127,5 +133,5 @@ flowchart LR
 |---|---|---|
 | Seleksi contoh | Random (statis, acak) | SBERT (dinamis, paling mirip semantik) |
 | Varian | zero + few | few saja, 4 fungsi similaritas |
-| Model | 5 (termasuk DeepSeek) | 4 (tanpa DeepSeek) |
+| Model | 5 (termasuk DeepSeek) | 5 (termasuk DeepSeek) |
 | Output Tahap 0 | 1 file JSONL | 4 file JSONL (satu per fungsi) |

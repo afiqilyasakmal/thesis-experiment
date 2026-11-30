@@ -14,12 +14,22 @@ import os
 import time
 
 from llm_inference.io_utils import read_input
-from llm_inference.model_utils import generate_answer, load_model_tokenizer
-from llm_inference.prompts import build_few_shot_prompt, build_zero_shot_prompt
+from llm_inference.model_utils import (
+    generate_answer,
+    generate_answer_structured,
+    load_model_tokenizer,
+)
+from llm_inference.prompts import (
+    build_few_shot_prompt,
+    build_few_shot_prompt_structured,
+    build_zero_shot_prompt,
+    build_zero_shot_prompt_structured,
+)
+from llm_inference.schema import parse_output
 from trace import trace_input, trace_output, trace_running, trace_start
 
 
-def _build_prompt(record: dict, prompt_type: str, num_examples: int) -> str:
+def _build_prompt(record: dict, prompt_type: str, num_examples: int, output_mode: str = "free") -> str:
     """
     Membangun prompt untuk satu record data berdasarkan tipe prompt.
 
@@ -27,15 +37,20 @@ def _build_prompt(record: dict, prompt_type: str, num_examples: int) -> str:
         record       : satu dict hasil parsing JSONL (berisi "text", "label", "examples").
         prompt_type  : "zero" (zero-shot) atau "few" (few-shot).
         num_examples : jumlah contoh per label (hanya dipakai saat few-shot).
+        output_mode  : "free" (Eksperimen 1 & 2, teks bebas) atau
+                       "structured" (Eksperimen 3, JSON Pydantic + constrained decoding).
     """
     # list_inference_input mengikuti konvensi reference/: [0]=idx, [1]=text, [2]=label.
     list_inference_input = [record.get("idx"), record["text"], record.get("label")]
 
+    structured = output_mode == "structured"
     if prompt_type == "zero":
-        return build_zero_shot_prompt(list_inference_input)
+        builder = build_zero_shot_prompt_structured if structured else build_zero_shot_prompt
+        return builder(list_inference_input)
     elif prompt_type == "few":
         # record["examples"] berisi contoh-contoh few-shot dari tahap get_example.
-        return build_few_shot_prompt(list_inference_input, record.get("examples", {}), num_examples)
+        builder = build_few_shot_prompt_structured if structured else build_few_shot_prompt
+        return builder(list_inference_input, record.get("examples", {}), num_examples)
     else:
         raise ValueError(f"prompt_type tidak dikenal: {prompt_type!r} (pilih 'zero' atau 'few')")
 
@@ -52,6 +67,8 @@ def run_bulk_inference(
     max_new_tokens: int,
     return_scores: bool,
     verbose: bool,
+    output_mode: str = "free",
+    limit: int = 0,
 ) -> None:
     """
     Menjalankan inferensi untuk seluruh baris file JSONL dan menyimpan hasilnya.
@@ -68,15 +85,18 @@ def run_bulk_inference(
     trace_start("inference", "run_bulk_inference")
     trace_input(
         f"input={input_file_path}, prompt_type={prompt_type}, "
-        f"model={model_name}, device={device}, dtype={dtype}"
+        f"model={model_name}, device={device}, dtype={dtype}, output_mode={output_mode}"
     )
+    if output_mode not in ("free", "structured"):
+        raise ValueError(f"output_mode tidak dikenal: {output_mode!r} (pilih 'free' atau 'structured')")
 
     # 1) Muat model & tokenizer satu kali untuk seluruh data.
     #    Banner ini SELALU dicetak (bukan hanya saat verbose) supaya di log terlihat
     #    jelas model & mode mana yang sedang dikerjakan.
     print(
-        f"\n>>> LLM: {model_name} | MODE: {prompt_type}-shot | "
-        f"DEVICE: {device} | max_new_tokens: {max_new_tokens}"
+        f"\n>>> LLM: {model_name} | MODE: {prompt_type}-shot | OUTPUT: {output_mode} | "
+        f"DEVICE: {device} | max_new_tokens: "
+        f"{'otomatis (constrained)' if output_mode == 'structured' else max_new_tokens}"
     )
     if verbose:
         print(f"Memuat model dan tokenizer: {model_name} (device={device}, dtype={dtype})")
@@ -84,6 +104,10 @@ def run_bulk_inference(
 
     # 2) Baca data JSONL.
     records = read_input(input_file_path)
+    if limit and limit > 0:
+        # Mode uji coba (smoke test): hanya proses N record pertama.
+        records = records[:limit]
+        print(f"[limit] hanya memproses {len(records)} record pertama (smoke test)")
     total = len(records)
     print(f"Total data yang akan diproses: {total}")
 
@@ -110,23 +134,28 @@ def run_bulk_inference(
     try:
         for i in range(start_idx, total):
             record = records[i]
-            prompt = _build_prompt(record, prompt_type, num_examples)
+            prompt = _build_prompt(record, prompt_type, num_examples, output_mode)
 
             # Jejak contoh prompt (hanya record pertama yang diproses pada run ini).
             if i == start_idx:
                 prompt_func = (
                     "build_zero_shot_prompt" if prompt_type == "zero"
                     else "build_few_shot_prompt"
-                )
+                ) + ("_structured" if output_mode == "structured" else "")
                 trace_start("prompts", prompt_func)
                 trace_input(record["text"])
                 trace_running()
                 trace_output(prompt)
 
             try:
-                result = generate_answer(
-                    prompt, tokenizer, model, device, max_new_tokens, return_scores
-                )
+                if output_mode == "structured":
+                    result = generate_answer_structured(
+                        prompt, tokenizer, model, device, return_scores
+                    )
+                else:
+                    result = generate_answer(
+                        prompt, tokenizer, model, device, max_new_tokens, return_scores
+                    )
                 if return_scores:
                     answer, subtokens, scores = result
                     record["original_answer"] = answer
@@ -134,6 +163,10 @@ def run_bulk_inference(
                     record["list_subtoken_score"] = scores
                 else:
                     record["original_answer"] = result
+                if output_mode == "structured":
+                    # Validasi Pydantic langsung saat inferensi (dicek ulang di evaluate.py).
+                    parsed = parse_output(record["original_answer"])
+                    record["structured_label"] = parsed.label if parsed else None
             except Exception as e:
                 # Jangan hentikan seluruh proses hanya karena satu baris gagal
                 # (misal input terlalu panjang / OOM). Tandai dan lanjutkan.
@@ -149,7 +182,8 @@ def run_bulk_inference(
             if i == start_idx:
                 trace_start("model_utils", "generate_answer")
                 trace_input(
-                    f"prompt mentah (tanpa chat template), max_new_tokens={max_new_tokens}, greedy (do_sample=False)"
+                    f"prompt mentah (tanpa chat template), output_mode={output_mode}, "
+                    f"greedy (do_sample=False)"
                 )
                 trace_running()
                 trace_output(record["original_answer"])

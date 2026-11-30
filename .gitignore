@@ -30,6 +30,9 @@ checkpoints/
 runs/
 output/
 
+# Hasil eksperimen yang dibawa balik dari server (laporan, gambar, dsb.)
+hasil-eksperimen-*/
+
 # Tools
 .pytest_cache/
 .mypy_cache/
@@ -46,3 +49,6 @@ htmlcov/
 # OS
 .DS_Store
 Thumbs.db
+
+# Teks skripsi referensi (bukan bagian dari repo eksperimen)
+SKRIPSI_*.txt

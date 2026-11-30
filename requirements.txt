@@ -23,3 +23,5 @@ huggingface_hub
 # `similarity_fn_name` + `model.similarity()` di versi ini yang dipakai (sama seperti
 # reference/ Alvaro); versi lebih baru mengubah API tersebut.
 sentence-transformers==3.0.0
+# Skema output terstruktur untuk Eksperimen 3 (llm_inference/schema.py).
+pydantic>=2

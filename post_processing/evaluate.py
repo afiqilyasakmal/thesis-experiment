@@ -45,6 +45,7 @@ import seaborn as sns
 from sklearn.metrics import classification_report, confusion_matrix
 
 from config import LABELS
+from llm_inference.schema import parse_output
 from trace import trace_input, trace_output, trace_running, trace_start
 
 
@@ -108,18 +109,40 @@ def normalize_answer(raw_answer):
     return "non_porno"
 
 
+# Label prediksi untuk jawaban yang TIDAK lolos validasi skema (mode structured).
+# Sengaja bukan salah satu dari 4 label, sehingga otomatis dihitung salah.
+INVALID_LABEL = "invalid_format"
+
+
+def structured_answer(raw_answer):
+    """
+    Mode STRUCTURED (Eksperimen 3): validasi jawaban dengan skema Pydantic.
+
+    Mengembalikan (label, format_valid). Tidak ada heuristik/tebakan: kalau jawaban
+    tidak lolos validasi, labelnya INVALID_LABEL. Dengan constrained decoding hal ini
+    seharusnya tidak pernah terjadi, kecuali inferensi baris tsb gagal (error/OOM).
+    """
+    parsed = parse_output(raw_answer)
+    if parsed is None:
+        return INVALID_LABEL, False
+    return parsed.label, True
+
+
 def evaluate(
     input_file: str,
     output_jsonl: str,
     output_csv: str,
     prompt_type: str = "",
     model_name: str = "",
+    output_mode: str = "free",
 ) -> None:
     """Menjalankan seluruh proses pembersihan + evaluasi."""
     # Judul dinamis untuk laporan & confusion matrix:
     #   "zero shot: Qwen/Qwen2.5-7B-Instruct" / "few shot: ..."
     if prompt_type and model_name:
         title = f"{prompt_type} shot: {model_name}"
+        if output_mode == "structured":
+            title += " (structured)"
     elif model_name:
         title = model_name
     else:
@@ -147,7 +170,11 @@ def evaluate(
                 missing_count += 1
                 continue
 
-            predicted = normalize_answer(obj.get("original_answer"))
+            if output_mode == "structured":
+                predicted, format_valid = structured_answer(obj.get("original_answer"))
+                obj["format_valid"] = format_valid
+            else:
+                predicted = normalize_answer(obj.get("original_answer"))
 
             # Jejak contoh pembersihan jawaban (hanya record pertama).
             if first_record:
@@ -192,6 +219,10 @@ def evaluate(
     print(f"\n--- Ringkasan Pemrosesan ---")
     print(f"Total record diproses : {len(records)}")
     print(f"Field hilang          : {missing_count}")
+    if output_mode == "structured" and records:
+        n_valid = sum(1 for obj in records if obj.get("format_valid"))
+        print(f"Format valid (Pydantic): {n_valid}/{len(records)} "
+              f"({n_valid / len(records):.2%})")
 
     if not y_true:
         print("Tidak ada data yang bisa dievaluasi.")
@@ -233,6 +264,9 @@ if __name__ == "__main__":
                         help="Mode prompt (zero/few) untuk judul laporan — opsional.")
     parser.add_argument("--model_name", type=str, default="",
                         help="Nama model untuk judul laporan — opsional.")
+    parser.add_argument("--output_mode", type=str, choices=["free", "structured"], default="free",
+                        help="'free' = bersihkan dengan normalize_answer (Eksperimen 1 & 2); "
+                             "'structured' = validasi skema Pydantic (Eksperimen 3).")
     args = parser.parse_args()
 
     evaluate(
@@ -241,4 +275,5 @@ if __name__ == "__main__":
         args.output_csv,
         prompt_type=args.prompt_type,
         model_name=args.model_name,
+        output_mode=args.output_mode,
     )

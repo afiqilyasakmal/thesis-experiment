@@ -1,5 +1,8 @@
 # Catatan Bug — Pemilihan Contoh BERT (fungsi similaritas euclidean/manhattan)
 
+> **Status:** ✅ sudah diperbaiki di `experiment/get_example/generate_examples_bert.py`
+> (lihat "Solusi" di bawah). Catatan ini disimpan sebagai dokumentasi bug + bukti.
+
 ## Ringkasan (TL;DR)
 
 Kode asli Alvaro (`reference/get_example/get_example_bert.py`) mengurutkan hasil

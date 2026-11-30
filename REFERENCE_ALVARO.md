@@ -1,70 +1,89 @@
+> ⚠️ **Catatan:** File ini menelusuri **kode referensi asli Alvaro** (folder `reference/`,
+> varian SBERT), yang beroperasi pada klasifikasi **2 label** dengan nama file & asumsi
+> aslinya (input interaktif, bug argument, dsb.). Ini **BUKAN** dokumentasi port eksperimen
+> di folder `experiment/`, yang sudah diubah ke **4 label**, CLI args, dan 5 model. Stage B
+> (inferensi) dan Stage C (evaluasi) identik dengan `REFERENCE_RAFI.md`; yang dibahas tuntas
+> di sini adalah Stage A (SBERT). Bug negated-distance dirinci di `notes.md`.
+> Dokumentasi port saat ini: lihat `README.md` dan `diagram_alir_penelitian.md`.
+
 # Overview Pipeline
 ```mermaid
 sequenceDiagram
     autonumber
-    actor R as Rafi
-    participant A as Stage A<br/>get_example_random.py
-    participant B as Stage B<br/>llm_inference
-    participant C as Stage C<br/>post_processing.py
+    actor A as Alvaro
+    participant SA as Stage A<br/>get_example_bert.py
+    participant SB as Stage B<br/>llm_inference
+    participant SC as Stage C<br/>post_processing.py
 
-    Note over R,A: IN train.csv dan test.csv dengan column text dan labels<br/>OUT dataset/test_with_example.jsonl
-    R->>A: run example sampling (khusus few-shot)
-    A-->>R: file JSONL, satu JSON object per baris test
+    Note over A,SA: IN train.csv dan test.csv dengan column text dan labels<br/>OUT dataset/test_with_example.jsonl
+    A->>SA: run example sampling SBERT (khusus few-shot)
+    SA-->>A: file JSONL, satu JSON object per baris test
 
-    Note over R,B: IN file JSONL plus CLI args<br/>OUT output JSONL berisi answer dari model
-    R->>B: run inference (zero-shot atau few-shot)
-    B-->>R: original_answer plus sub-token score (opsional)
+    Note over A,SB: IN file JSONL plus CLI args<br/>OUT output JSONL berisi answer dari model
+    A->>SB: run inference (few-shot)
+    SB-->>A: original_answer plus sub-token score (opsional)
 
-    Note over R,C: IN output JSONL<br/>OUT label bersih, CSV report, confusion matrix
-    R->>C: run cleaning dan evaluation
-    C-->>R: accuracy, precision, recall, F1 macro dan weighted
+    Note over A,SC: IN output JSONL<br/>OUT label bersih, CSV report, confusion matrix
+    A->>SC: run cleaning dan evaluation
+    SC-->>A: accuracy, precision, recall, F1 macro dan weighted
 ```
 
 # Few-Shot Preparation (Stage A)
 ```mermaid
 sequenceDiagram
     autonumber
-    actor R as Rafi
-    participant GE as get_example_random()
+    actor A as Alvaro
+    participant GE as get_example_bert()
     participant PD as pandas
+    participant ST as SentenceTransformer<br/>indobert-large-p2
     participant TR as dataset/train.csv
     participant TE as dataset/test.csv
     participant OUT as dataset/test_with_example.jsonl
 
-    Note over R,GE: Zero-shot skip seluruh stage ini,<br/>tapi tetap butuh file JSONL sebagai input
-    R->>GE: call dengan test_path, train_path, num_of_example = 5
-    Note right of R: IN dua path CSV dan satu integer<br/>OUT satu file JSONL<br/>Warning default path menunjuk test_scenario3.csv DAN train_scenario3.csv yang tidak ada<br/>(file aslinya train.csv, test.csv, validation.csv)
+    Note over A,GE: Zero-shot skip seluruh stage ini,<br/>tapi tetap butuh file JSONL sebagai input
+    A->>GE: call dengan test_file, train_file, num_of_example=5,<br/>output_file, bert_model, sim_function,<br/>drop_duplicate_text=True
+    Note right of A: IN dua path CSV, satu integer, satu nama model BERT,<br/>satu fungsi similaritas (cosine/dot/euclidean/manhattan)<br/>OUT satu file JSONL<br/>Warning default path menunjuk test_scenario3.csv DAN train_scenario3.csv yang tidak ada<br/>(file aslinya train.csv, test.csv, validation.csv)
 
     GE->>PD: read_csv(train.csv)
     PD->>TR: baca file
     TR-->>PD: raw rows
     PD-->>GE: DataFrame berisi text dan labels
-    Note right of GE: IN file CSV<br/>OUT DataFrame
 
     GE->>GE: split berdasarkan nilai label
     Note right of GE: OUT dua DataFrame<br/>non_porno untuk label non_porno_non_prostitusi<br/>porno untuk label konten_porno_prostitusi
+
+    GE->>GE: drop_duplicates pada text (jika drop_duplicate_text)
+    Note right of GE: buang teks duplikat per label
 
     GE->>PD: read_csv(test.csv)
     PD->>TE: baca file
     TE-->>PD: raw rows
     PD-->>GE: DataFrame test
 
+    GE->>ST: SentenceTransformer(bert_model, similarity_fn_name=...)
+    Note right of GE: IN nama model BERT (default indobert-large-p2)<br/>dan fungsi similaritas terpilih<br/>OUT model yang mengembalikan skor kemiripan
+
+    GE->>ST: encode SEMUA teks sekali (test, non_porno, porno)
+    ST-->>GE: embedding vektor per teks
+
+    GE->>ST: model.similarity(emb_test, emb_candidate)
+    ST-->>GE: matriks skor kemiripan<br/>(n_test x n_candidate)
+
     loop untuk setiap row pada test.csv
-        GE->>GE: sampling 5 row acak dari non_porno
-        Note right of GE: OUT list of pair, tiap pair berisi text dan label
-        GE->>GE: sampling 5 row acak dari porno
+        GE->>GE: ambil top-5 dari skor non_porno dan porno
+        Note right of GE: cosine/dot -> ambil 5 nilai TERBESAR<br/>euclidean/manhattan -> BUG ambil 5 nilai TERKECIL<br/>padahal skor sudah dinegasikan, jadi malah pilih<br/>5 contoh paling TIDAK mirip (detail di notes.md)
         GE->>GE: bentuk satu record
-        Note right of GE: OUT dict dengan key<br/>idx, text, label, rndm_ex_porn_0, rndm_ex_porn_1<br/>rndm_ex_porn_0 berisi example NON porno<br/>rndm_ex_porn_1 berisi example porno
+        Note right of GE: OUT dict dengan key<br/>idx, text, label, bert_ex_porn_0, bert_ex_porn_1<br/>bert_ex_porn_0 berisi example NON porno<br/>bert_ex_porn_1 berisi example porno
         GE->>OUT: append satu baris JSON
     end
-    OUT-->>R: file JSONL siap untuk Stage B
+    OUT-->>A: file JSONL siap untuk Stage B
 ```
 
 # Inference (Stage B)
 ```mermaid
 sequenceDiagram
     autonumber
-    actor R as Rafi
+    actor A as Alvaro
     participant MN as main.py main(args)
     participant UT as llm_inference_utilty.py
     participant BK as llm_inference_bulk.py
@@ -75,13 +94,13 @@ sequenceDiagram
     participant HF as HuggingFace model dan tokenizer
     participant OF as file output JSONL
 
-    R->>MN: run CLI
-    Note right of R: IN args<br/>input_file_path, output_file_path,<br/>prompt_task_type zero atau few,<br/>prompt_variant misal 115,<br/>model_name misal Mistral-7B-Instruct-v0.2,<br/>gpu_device, hf_token, max_new_tokens,<br/>return_mode, verbose
+    A->>MN: run CLI
+    Note right of A: IN args<br/>input_file_path, output_file_path,<br/>prompt_task_type zero atau few,<br/>prompt_variant misal 115,<br/>model_name misal Mistral-7B-Instruct-v0.2,<br/>gpu_device, hf_token, max_new_tokens,<br/>return_mode, verbose
 
     MN->>UT: get_jsonl_keys(input_file_path)
     Note right of MN: IN path JSONL<br/>OUT nama key dari baris PERTAMA saja
     UT-->>MN: list_inference_attribute
-    Note right of UT: OUT idx, text, label, rndm_ex_porn_0, rndm_ex_porn_1
+    Note right of UT: OUT idx, text, label, bert_ex_porn_0, bert_ex_porn_1
 
     MN->>BK: llm_inference_bulk_file2file(semua args, list_inference_attribute)
     Note right of MN: IN args plus list key<br/>OUT file output yang sudah ditulis
@@ -140,14 +159,14 @@ sequenceDiagram
 
     BK->>UT: write_jsonl(records, output_file_path)
     UT->>OF: write semua baris
-    OF-->>R: output JSONL, field sama seperti input plus field answer
+    OF-->>A: output JSONL, field sama seperti input plus field answer
 ```
 
 # Cleaning and eval (Stage C)
 ```mermaid
 sequenceDiagram
     autonumber
-    actor R as Rafi
+    actor A as Alvaro
     participant PP as post_processing.py main body
     participant RC as regex_clean_original_answer()
     participant CC as clean_original_answer()
@@ -156,10 +175,10 @@ sequenceDiagram
     participant O1 as processed_*.jsonl
     participant O2 as report *.csv
 
-    R->>PP: run script
-    PP->>R: minta 3 path melalui input()
+    A->>PP: run script
+    PP->>A: minta 3 path melalui input()
     Note right of PP: IN 1 file JSONL hasil inference atau folder berisi JSONL<br/>IN 2 output path untuk JSONL bersih<br/>IN 3 output path untuk CSV report<br/>Catatan interactive input tidak cocok untuk run di server
-    R-->>PP: tiga path
+    A-->>PP: tiga path
 
     PP->>PP: read_jsonl
     Note right of PP: OUT list[dict] berisi original_answer
@@ -182,8 +201,19 @@ sequenceDiagram
     Note right of SK: IN dua list label<br/>OUT angka classification report
 
     PP->>PL: plot confusion matrix lalu plt.show()
-    PL-->>R: figure tampil di layar
+    PL-->>A: figure tampil di layar
     Note right of PL: Di headless server, ganti show dengan savefig dan backend Agg
 
-    PP-->>R: deliverable akhir, JSONL bersih, CSV report, metrics, confusion matrix
+    PP-->>A: deliverable akhir, JSONL bersih, CSV report, metrics, confusion matrix
 ```
+
+# Perbedaan dengan REFERENCE_RAFI.md
+
+| | get_example_random.py (Rafi) | get_example_bert.py (Alvaro) |
+|---|---|---|
+| Cara pilih contoh | `random.sample` | SBERT similarity (top-N) |
+| Model tambahan | — | SentenceTransformer `indobenchmark/indobert-large-p2` |
+| Varian | — | 4 fungsi similaritas: cosine / dot / euclidean / manhattan |
+| Key output contoh | `rndm_ex_porn_0` / `rndm_ex_porn_1` | `bert_ex_porn_0` / `bert_ex_porn_1` |
+| Stage B & C | identik | identik |
+| Bug | — | negated-distance pada euclidean/manhattan (lihat `notes.md`) |

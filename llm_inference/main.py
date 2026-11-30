@@ -17,6 +17,10 @@ Cara menjalankan (dari root proyek = folder experiment/), contoh mode FEW-SHOT:
         --device cuda \
         --return_scores
 
+Contoh mode STRUCTURED (Eksperimen 3 — Pydantic + constrained decoding), cukup
+tambahkan --output_mode structured pada perintah mana pun di atas/bawah:
+    python llm_inference/main.py ... --output_mode structured
+
 Contoh mode ZERO-SHOT (input cukup dataset/test.csv yang sudah berisi teks & label):
     python llm_inference/main.py \
         --input_file_path dataset/test.csv \
@@ -77,6 +81,12 @@ def main():
                         help="Simpan juga skor (probabilitas) tiap subtoken hasil.")
     parser.add_argument("--verbose", action="store_true",
                         help="Tampilkan progres per baris.")
+    parser.add_argument("--output_mode", type=str, choices=["free", "structured"], default="free",
+                        help="'free' = teks bebas (Eksperimen 1 & 2); 'structured' = JSON sesuai "
+                             "skema Pydantic + constrained decoding (Eksperimen 3). "
+                             "Pada 'structured', --max_new_tokens diabaikan (dihitung otomatis).")
+    parser.add_argument("--limit", type=int, default=0,
+                        help="Hanya proses N record pertama (untuk smoke test). 0 = semua.")
 
     args = parser.parse_args()
 
@@ -92,6 +102,8 @@ def main():
         max_new_tokens=args.max_new_tokens,
         return_scores=args.return_scores,
         verbose=args.verbose,
+        output_mode=args.output_mode,
+        limit=args.limit,
     )
 
 

@@ -27,6 +27,7 @@
 #   FORCE=1             ulang langkah walau output-nya sudah ada
 #   DRY_RUN=1           hanya cetak perintah, tanpa eksekusi
 #   STOP_ON_ERROR=1     berhenti total saat ada langkah gagal (default: lanjut)
+#   OUTPUT_MODE=structured  Eksperimen 3 (Pydantic + constrained decoding) -> output_pydantic/
 # =============================================================================
 
 set -uo pipefail
@@ -44,6 +45,17 @@ NUM_EXAMPLES="${NUM_EXAMPLES:-5}"
 SEED="${SEED:-42}"
 BERT_MODEL="${BERT_MODEL:-indobenchmark/indobert-large-p2}"
 FORCE="${FORCE:-0}"
+# OUTPUT_MODE=free        -> Eksperimen 1 & 2 (teks bebas), hasil di output/
+# OUTPUT_MODE=structured  -> Eksperimen 3 (JSON Pydantic + constrained decoding),
+#                            hasil di output_pydantic/ (folder terpisah, supaya
+#                            hasil lama tidak tertimpa / tidak ter-skip).
+OUTPUT_MODE="${OUTPUT_MODE:-free}"
+case "$OUTPUT_MODE" in
+  free)       DEFAULT_OUT_DIR="output" ;;
+  structured) DEFAULT_OUT_DIR="output_pydantic" ;;
+  *) echo "OUTPUT_MODE harus 'free' atau 'structured' (sekarang: $OUTPUT_MODE)" >&2; exit 2 ;;
+esac
+OUT_DIR="${OUT_DIR:-$DEFAULT_OUT_DIR}"
 DRY_RUN="${DRY_RUN:-0}"
 STOP_ON_ERROR="${STOP_ON_ERROR:-0}"
 
@@ -102,6 +114,7 @@ Variabel lingkungan (opsional):
   FORCE=1                  ulang walau output sudah ada
   DRY_RUN=1                hanya cetak perintah tanpa eksekusi
   STOP_ON_ERROR=1          berhenti saat langkah gagal
+  OUTPUT_MODE=structured   Eksperimen 3: JSON Pydantic + constrained decoding (hasil di output_pydantic/)
 EOF
 }
 
@@ -189,8 +202,8 @@ bert_examples_file() {
 # ---------------------------------------------------------------------------
 # Ringkasan konfigurasi
 # ---------------------------------------------------------------------------
-printf '\033[1;32mrun_experiment.sh\033[0m — device=%s, num_examples=%s, seed=%s, bert_model=%s\n' \
-  "$DEVICE" "$NUM_EXAMPLES" "$SEED" "$BERT_MODEL"
+printf '\033[1;32mrun_experiment.sh\033[0m — device=%s, num_examples=%s, seed=%s, bert_model=%s, output_mode=%s, out_dir=%s\n' \
+  "$DEVICE" "$NUM_EXAMPLES" "$SEED" "$BERT_MODEL" "$OUTPUT_MODE" "$OUT_DIR"
 printf 'Model yang diproses:\n'
 for i in "${!REPOS[@]}"; do
   printf '  - %s  (slug: %s)\n' "${REPOS[$i]}" "${SLUGS[$i]}"
@@ -200,7 +213,7 @@ if { [ "$RUN_INFER_ZERO" = "1" ] || [ "$RUN_INFER_FEW" = "1" ]; } && [ -z "$HF_T
   warn "HF_TOKEN kosong. Model gated '$GATED_REPO' akan gagal unduh; set HF_TOKEN=... bila perlu."
 fi
 
-mkdir -p output
+mkdir -p "$OUT_DIR"
 
 # =============================================================================
 # TAHAP 0 — Generate contoh few-shot (sekali; juga dibutuhkan sebelum few-shot)
@@ -238,10 +251,10 @@ run_inference() {
   local in out desc
   if [ "$ptype" = "zero" ]; then
     in="$TEST_CSV"
-    out="output/zero_${slug}.jsonl"
+    out="${OUT_DIR}/zero_${slug}.jsonl"
   else
     in="$EXAMPLES_JSONL"
-    out="output/few_${slug}.jsonl"
+    out="${OUT_DIR}/few_${slug}.jsonl"
   fi
   desc="inferensi ${ptype}-shot (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
@@ -250,7 +263,8 @@ run_inference() {
     --output_file_path "$out"
     --prompt_type "$ptype"
     --model_name "$repo"
-    --device "$DEVICE")
+    --device "$DEVICE"
+    --output_mode "$OUTPUT_MODE")
   if [ "$ptype" = "few" ]; then
     cmd+=(--num_examples "$NUM_EXAMPLES")
   fi
@@ -282,9 +296,9 @@ done
 # =============================================================================
 run_evaluate() {
   local idx="$1" repo="$2" ptype="$3" slug="$4"
-  local in="output/${ptype}_${slug}.jsonl"
-  local oj="output/${ptype}_${slug}_processed.jsonl"
-  local oc="output/${ptype}_${slug}_report.csv"
+  local in="${OUT_DIR}/${ptype}_${slug}.jsonl"
+  local oj="${OUT_DIR}/${ptype}_${slug}_processed.jsonl"
+  local oc="${OUT_DIR}/${ptype}_${slug}_report.csv"
   local desc="evaluasi ${ptype}-shot (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   step "$oc" "$desc" \
@@ -293,7 +307,8 @@ run_evaluate() {
       --output_jsonl "$oj" \
       --output_csv "$oc" \
       --prompt_type "$ptype" \
-      --model_name "$repo"
+      --model_name "$repo" \
+      --output_mode "$OUTPUT_MODE"
 }
 
 for i in "${!REPOS[@]}"; do
@@ -309,7 +324,7 @@ run_bert_inference() {
   local idx="$1" repo="$2" sim="$3" slug="$4"
   local in out desc
   in="$(bert_examples_file "$sim")"
-  out="output/few_bert_${sim}_${slug}.jsonl"
+  out="${OUT_DIR}/few_bert_${sim}_${slug}.jsonl"
   desc="inferensi few-shot BERT-${sim} (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   local cmd=(python llm_inference/main.py
@@ -318,7 +333,8 @@ run_bert_inference() {
     --prompt_type few
     --num_examples "$NUM_EXAMPLES"
     --model_name "$repo"
-    --device "$DEVICE")
+    --device "$DEVICE"
+    --output_mode "$OUTPUT_MODE")
   if [ "$repo" = "$GATED_REPO" ] && [ -n "$HF_TOKEN" ]; then
     cmd+=(--hf_token "$HF_TOKEN")
   fi
@@ -328,9 +344,9 @@ run_bert_inference() {
 
 run_bert_evaluate() {
   local idx="$1" repo="$2" sim="$3" slug="$4"
-  local in="output/few_bert_${sim}_${slug}.jsonl"
-  local oj="output/few_bert_${sim}_${slug}_processed.jsonl"
-  local oc="output/few_bert_${sim}_${slug}_report.csv"
+  local in="${OUT_DIR}/few_bert_${sim}_${slug}.jsonl"
+  local oj="${OUT_DIR}/few_bert_${sim}_${slug}_processed.jsonl"
+  local oc="${OUT_DIR}/few_bert_${sim}_${slug}_report.csv"
   local desc="evaluasi few-shot BERT-${sim} (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   step "$oc" "$desc" \
@@ -339,7 +355,8 @@ run_bert_evaluate() {
       --output_jsonl "$oj" \
       --output_csv "$oc" \
       --prompt_type few \
-      --model_name "$repo"
+      --model_name "$repo" \
+      --output_mode "$OUTPUT_MODE"
 }
 
 if [ "$RUN_BERT" = "1" ]; then
