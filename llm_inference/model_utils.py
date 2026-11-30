@@ -10,7 +10,8 @@ PERBEDAAN PENTING dengan folder reference/:
       pemilihan device ("cuda", "cuda:0", "cpu") dan tipe data (dtype) dibuat
       EKSPLISIT dan dapat diatur lewat argumen CLI (lihat main.py).
       Pengecualian: bila terdeteksi >1 GPU CUDA, model dimuat dengan
-      device_map="auto" supaya bisa di-shard ke beberapa GPU (untuk model 8B).
+      device_map="balanced" supaya bobot DIPAKSA ter-shard merata ke semua GPU
+      (7B sekalipun; "auto" menaruh 7B di 1 GPU saja -> OOM saat prompt few-shot panjang).
 """
 
 import numpy as np
@@ -67,10 +68,12 @@ def load_model_tokenizer(
         print("[PERINGATAN] CUDA tidak tersedia di mesin ini, beralih ke CPU.")
         device = "cpu"
 
-    # Sharding 1 model ke >1 GPU: pakai device_map="auto" supaya bobot dibelah otomatis
-    # (mis. Llama-8B / SahabatAI-8B ~16GB -> 8GB di GPU 0 + 8GB di GPU 1). Tanpa ini,
-    # model 8B akan OOM di satu GPU 8GB. Kalau cuma 1 GPU, tetap pakai .to(device) supaya
-    # device sepenuhnya kita kontrol lewat argumen (lebih eksplisit & mudah di-debug).
+    # Sharding 1 model ke >1 GPU: pakai device_map="balanced" supaya bobot DIPAKSA dibelah
+    # merata ke semua GPU (mis. Llama-8B / SahabatAI-8B ~16GB -> 8GB + 8GB). Sengaja
+    # "balanced", BUKAN "auto": model 7B fp16/bf16 (~14.5GB) masih muat di 1 GPU 16GB,
+    # sehingga "auto" menaruhnya di 1 GPU saja -> prompt few-shot yang panjang (~1800 token)
+    # lalu OOM karena sisa VRAM cuma ~0.5GB. "balanced" memastikan tiap GPU cuma ~7GB.
+    # Kalau cuma 1 GPU, tetap pakai .to(device) supaya device sepenuhnya kita kontrol.
     use_device_map_auto = device.startswith("cuda") and num_gpus > 1
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, token=hf_token or None)
@@ -78,7 +81,7 @@ def load_model_tokenizer(
         model_name,
         torch_dtype=torch_dtype,
         token=hf_token or None,
-        device_map="auto" if use_device_map_auto else None,
+        device_map="balanced" if use_device_map_auto else None,
     )
 
     # Beberapa tokenizer tidak memiliki pad_token_id. Pinjam eos_token_id agar
