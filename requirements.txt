@@ -12,6 +12,8 @@
 torch
 transformers
 accelerate
+# Kuantisasi 4bit/8bit (opsional; untuk GPU VRAM kecil seperti T4/Colab).
+bitsandbytes
 pandas
 numpy
 scikit-learn

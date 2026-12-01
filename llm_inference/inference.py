@@ -64,6 +64,7 @@ def run_bulk_inference(
     device: str,
     hf_token: str,
     dtype: str,
+    quantize: str = None,
     max_new_tokens: int,
     return_scores: bool,
     verbose: bool,
@@ -85,7 +86,8 @@ def run_bulk_inference(
     trace_start("inference", "run_bulk_inference")
     trace_input(
         f"input={input_file_path}, prompt_type={prompt_type}, "
-        f"model={model_name}, device={device}, dtype={dtype}, output_mode={output_mode}"
+        f"model={model_name}, device={device}, dtype={dtype}, quantize={quantize}, "
+        f"output_mode={output_mode}"
     )
     if output_mode not in ("free", "structured"):
         raise ValueError(f"output_mode tidak dikenal: {output_mode!r} (pilih 'free' atau 'structured')")
@@ -100,7 +102,7 @@ def run_bulk_inference(
     )
     if verbose:
         print(f"Memuat model dan tokenizer: {model_name} (device={device}, dtype={dtype})")
-    model, tokenizer = load_model_tokenizer(model_name, hf_token, device, dtype)
+    model, tokenizer = load_model_tokenizer(model_name, hf_token, device, dtype, quantize)
 
     # 2) Baca data JSONL.
     records = read_input(input_file_path)
