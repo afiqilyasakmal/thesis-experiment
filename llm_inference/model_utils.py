@@ -28,7 +28,6 @@ def load_model_tokenizer(
     hf_token: str = "",
     device: str = "cuda",
     dtype: str = "bfloat16",
-    quantize: str = None,
 ):
     """
     Memuat model kausal (CausalLM) dan tokenizer-nya dari HuggingFace / path lokal.
@@ -39,16 +38,12 @@ def load_model_tokenizer(
         hf_token   : token HuggingFace (opsional, hanya untuk model gated/private).
         device     : device tempat model diletakkan, mis. "cuda", "cuda:0", "cpu".
         dtype      : tipe data bobot model, salah satu "bfloat16" / "float16" / "float32".
-        quantize   : "4bit" / "8bit" (bitsandbytes) untuk GPU VRAM kecil (mis. T4 16GB),
-                     atau None untuk tanpa kuantisasi. Saat dikuantisasi, bobot di-stream
-                     langsung ke GPU (device_map), jadi RAM host tidak perlu menampung
-                     bobot fp16 penuh.
 
     Mengembalikan:
         tuple (model, tokenizer).
     """
     trace_start("model_utils", "load_model_tokenizer")
-    trace_input(f"model_name={model_name}, device={device}, dtype={dtype}, quantize={quantize}")
+    trace_input(f"model_name={model_name}, device={device}, dtype={dtype}")
     trace_running()
 
     # Jika disediakan token, login dulu agar bisa mengakses model gated.
@@ -73,53 +68,21 @@ def load_model_tokenizer(
         print("[PERINGATAN] CUDA tidak tersedia di mesin ini, beralih ke CPU.")
         device = "cpu"
 
-    # Konfigurasi kuantisasi (opsional) untuk GPU VRAM kecil (mis. T4 16GB) yang tidak
-    # muat bobot fp16/bf16 7B saat prompt few-shot panjang. bitsandbytes MEMAKSA device_map
-    # (bukan None), sehingga bobot di-stream langsung ke GPU — ini sekaligus menghindari
-    # OOM RAM host (Colab cuma ~12GB).
-    quantization_config = None
-    if quantize:
-        from transformers import BitsAndBytesConfig
-
-        if quantize == "4bit":
-            quantization_config = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch_dtype,
-                bnb_4bit_use_double_quant=True,
-            )
-        elif quantize == "8bit":
-            quantization_config = BitsAndBytesConfig(load_in_8bit=True)
-        else:
-            raise ValueError(f"quantize tidak dikenal: {quantize!r} (pilih '4bit' atau '8bit')")
-
     # Sharding 1 model ke >1 GPU: pakai device_map="balanced" supaya bobot DIPAKSA dibelah
     # merata ke semua GPU (mis. Llama-8B / SahabatAI-8B ~16GB -> 8GB + 8GB). Sengaja
     # "balanced", BUKAN "auto": model 7B fp16/bf16 (~14.5GB) masih muat di 1 GPU 16GB,
     # sehingga "auto" menaruhnya di 1 GPU saja -> prompt few-shot yang panjang (~1800 token)
     # lalu OOM karena sisa VRAM cuma ~0.5GB. "balanced" memastikan tiap GPU cuma ~7GB.
     # Kalau cuma 1 GPU, tetap pakai .to(device) supaya device sepenuhnya kita kontrol.
-    # Pengecualian: saat kuantisasi, device_map WAJIB dipakai (bitsandbytes), dan "auto"
-    # sudah cukup karena bobot 8bit/4bit jauh lebih kecil.
-    if quantize:
-        use_device_map_auto = True
-        device_map = "balanced" if num_gpus > 1 else "auto"
-    else:
-        use_device_map_auto = device.startswith("cuda") and num_gpus > 1
-        device_map = "balanced" if use_device_map_auto else None
+    use_device_map_auto = device.startswith("cuda") and num_gpus > 1
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, token=hf_token or None)
-
-    # Saat kuantisasi, jangan kirim torch_dtype level-atas (bitsandbytes yang mengatur
-    # tipe komputasi lewat quantization_config; mengirim keduanya memicu warning).
-    model_kwargs = dict(
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name,
+        torch_dtype=torch_dtype,
         token=hf_token or None,
-        device_map=device_map,
-        quantization_config=quantization_config,
+        device_map="balanced" if use_device_map_auto else None,
     )
-    if not quantize:
-        model_kwargs["torch_dtype"] = torch_dtype
-    model = AutoModelForCausalLM.from_pretrained(model_name, **model_kwargs)
 
     # Beberapa tokenizer tidak memiliki pad_token_id. Pinjam eos_token_id agar
     # proses tokenisasi (terutama saat batching) tidak error.

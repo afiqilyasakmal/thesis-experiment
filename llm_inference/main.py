@@ -75,9 +75,6 @@ def main():
     parser.add_argument("--dtype", type=str, default=DEFAULT_DTYPE,
                         choices=["bfloat16", "float16", "float32"],
                         help="Tipe data bobot model.")
-    parser.add_argument("--quantize", type=str, default=None, choices=["4bit", "8bit"],
-                        help="Kuantisasi model 4bit/8bit (bitsandbytes) untuk GPU VRAM kecil "
-                             "seperti T4/Colab. Default: tanpa kuantisasi.")
     parser.add_argument("--max_new_tokens", type=int, default=DEFAULT_MAX_NEW_TOKENS,
                         help="Maksimum token baru yang dihasilkan model.")
     parser.add_argument("--return_scores", action="store_true",
@@ -102,7 +99,6 @@ def main():
         device=args.device,
         hf_token=args.hf_token,
         dtype=args.dtype,
-        quantize=args.quantize,
         max_new_tokens=args.max_new_tokens,
         return_scores=args.return_scores,
         verbose=args.verbose,
