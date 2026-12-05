@@ -25,17 +25,24 @@ from extra.load_extra import load_extra_model  # noqa: E402
 from llm_inference.io_utils import read_input  # noqa: E402
 from llm_inference.model_utils import generate_answer, generate_answer_structured  # noqa: E402
 from llm_inference.prompts import (  # noqa: E402
+    build_few_shot_prompt,
     build_few_shot_prompt_structured,
+    build_zero_shot_prompt,
     build_zero_shot_prompt_structured,
 )
 from llm_inference.schema import parse_output  # noqa: E402
 
 
-def _build_prompt(record, prompt_type, num_examples):
+def _build_prompt(record, prompt_type, num_examples, output_mode):
     inp = [record.get("idx"), record["text"], record.get("label")]
+    structured = output_mode == "structured"
     if prompt_type == "zero":
-        return build_zero_shot_prompt_structured(inp)
-    return build_few_shot_prompt_structured(inp, record.get("examples", {}), num_examples)
+        if structured:
+            return build_zero_shot_prompt_structured(inp)
+        return build_zero_shot_prompt(inp)
+    if structured:
+        return build_few_shot_prompt_structured(inp, record.get("examples", {}), num_examples)
+    return build_few_shot_prompt(inp, record.get("examples", {}), num_examples)
 
 
 def run(input_file, output_file, prompt_type, num_examples, model_name,
@@ -56,7 +63,7 @@ def run(input_file, output_file, prompt_type, num_examples, model_name,
     with open(part, "a", encoding="utf-8") as f:
         for i in range(start, total):
             r = records[i]
-            prompt = _build_prompt(r, prompt_type, num_examples)
+            prompt = _build_prompt(r, prompt_type, num_examples, output_mode)
             try:
                 if output_mode == "structured":
                     ans = generate_answer_structured(prompt, tokenizer, model, device)
