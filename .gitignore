@@ -29,6 +29,7 @@ models/
 checkpoints/
 runs/
 output/
+output_pydantic/
 
 # Hasil eksperimen yang dibawa balik dari server (laporan, gambar, dsb.)
 hasil-eksperimen-*/
