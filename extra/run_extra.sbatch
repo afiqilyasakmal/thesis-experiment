@@ -6,7 +6,7 @@
 #SBATCH --qos=1gpu
 #SBATCH --partition=dgx-a100
 #SBATCH --gpus=1
-#SBATCH --time=12:00:00
+#SBATCH --time=24:00:00
 
 INSTANCE_NAME=extra-e3
 SIF_FILENAME=/srv/images/python_3.12.9.sif

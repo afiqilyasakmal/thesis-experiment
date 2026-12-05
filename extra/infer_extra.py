@@ -1,9 +1,12 @@
 """
 infer_extra.py
 ==============
-Inferensi bulk (structured) untuk SATU run model EXTRA. Sama seperti
-llm_inference/main.py, tetapi memakai load_extra_model() (mendukung model
-multimodal seperti Ministral-3) alih-alih load_model_tokenizer().
+Inferensi bulk untuk SATU run model EXTRA. Sama seperti llm_inference/main.py,
+tetapi memakai load_extra_model() (mendukung model multimodal seperti Ministral-3).
+
+Mendukung dua mode output (sama seperti main.py):
+    --output_mode structured : JSON Pydantic + constrained decoding
+    --output_mode free       : teks bebas (max_new_tokens=15), untuk post-processing manual
 
 Hasil ditulis inkremental ke file .part lalu di-rename saat selesai (resume aman).
 """
@@ -20,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from extra.load_extra import load_extra_model  # noqa: E402
 from llm_inference.io_utils import read_input  # noqa: E402
-from llm_inference.model_utils import generate_answer_structured  # noqa: E402
+from llm_inference.model_utils import generate_answer, generate_answer_structured  # noqa: E402
 from llm_inference.prompts import (  # noqa: E402
     build_few_shot_prompt_structured,
     build_zero_shot_prompt_structured,
@@ -35,8 +38,9 @@ def _build_prompt(record, prompt_type, num_examples):
     return build_few_shot_prompt_structured(inp, record.get("examples", {}), num_examples)
 
 
-def run(input_file, output_file, prompt_type, num_examples, model_name, device="cuda"):
-    print(f">>> {model_name} | {prompt_type}-shot | structured | {device}")
+def run(input_file, output_file, prompt_type, num_examples, model_name,
+        device="cuda", output_mode="structured"):
+    print(f">>> {model_name} | {prompt_type}-shot | {output_mode} | {device}")
     model, tokenizer = load_extra_model(model_name, "", device, "bfloat16")
 
     records = read_input(input_file)
@@ -54,10 +58,15 @@ def run(input_file, output_file, prompt_type, num_examples, model_name, device="
             r = records[i]
             prompt = _build_prompt(r, prompt_type, num_examples)
             try:
-                ans = generate_answer_structured(prompt, tokenizer, model, device)
-                parsed = parse_output(ans)
-                r["original_answer"] = ans
-                r["structured_label"] = parsed.label if parsed else None
+                if output_mode == "structured":
+                    ans = generate_answer_structured(prompt, tokenizer, model, device)
+                    parsed = parse_output(ans)
+                    r["original_answer"] = ans
+                    r["structured_label"] = parsed.label if parsed else None
+                else:
+                    r["original_answer"] = generate_answer(
+                        prompt, tokenizer, model, device, max_new_tokens=15
+                    )
             except Exception as e:  # noqa: BLE001
                 print(f"[GAGAL] baris {i + 1}: {e}")
                 r["original_answer"] = "failed_to_get_inference_result"
@@ -78,5 +87,7 @@ if __name__ == "__main__":
     ap.add_argument("--num_examples", type=int, default=5)
     ap.add_argument("--model_name", required=True)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--output_mode", choices=["free", "structured"], default="structured")
     args = ap.parse_args()
-    run(args.input_file, args.output_file, args.prompt_type, args.num_examples, args.model_name, args.device)
+    run(args.input_file, args.output_file, args.prompt_type, args.num_examples,
+        args.model_name, args.device, args.output_mode)
