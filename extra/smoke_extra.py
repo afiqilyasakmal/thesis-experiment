@@ -20,7 +20,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import torch  # noqa: E402
 
-from llm_inference.model_utils import generate_answer_structured, load_model_tokenizer  # noqa: E402
+from extra.load_extra import load_extra_model  # noqa: E402
+from llm_inference.model_utils import generate_answer_structured  # noqa: E402
 from llm_inference.schema import parse_output  # noqa: E402
 
 # "repo HF -> slug nama file". Samakan dengan extra/cek_extra.py.
@@ -47,7 +48,7 @@ def main():
         print("=" * 70)
         model = tokenizer = None
         try:
-            model, tokenizer = load_model_tokenizer(model_name, hf_token, device, "bfloat16")
+            model, tokenizer = load_extra_model(model_name, hf_token, device, "bfloat16")
             answer = generate_answer_structured(_PROMPT, tokenizer, model, device)
             parsed = parse_output(answer)
             ok = parsed is not None
