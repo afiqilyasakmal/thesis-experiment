@@ -22,8 +22,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from extra.load_extra import load_extra_model  # noqa: E402
+from extra.no_thinking import collect_blocked_ids, generate_answer_no_think  # noqa: E402
 from llm_inference.io_utils import read_input  # noqa: E402
-from llm_inference.model_utils import generate_answer, generate_answer_structured  # noqa: E402
+from llm_inference.model_utils import generate_answer_structured  # noqa: E402
 from llm_inference.prompts import (  # noqa: E402
     build_few_shot_prompt,
     build_few_shot_prompt_structured,
@@ -49,6 +50,9 @@ def run(input_file, output_file, prompt_type, num_examples, model_name,
         device="cuda", output_mode="structured"):
     print(f">>> {model_name} | {prompt_type}-shot | {output_mode} | {device}")
     model, tokenizer = load_extra_model(model_name, "", device, "bfloat16")
+    blocked_ids = collect_blocked_ids(tokenizer) if output_mode == "free" else None
+    if output_mode == "free":
+        print(f"  [no-thinking] token diblokir: {blocked_ids}")
 
     records = read_input(input_file)
     total = len(records)
@@ -71,8 +75,8 @@ def run(input_file, output_file, prompt_type, num_examples, model_name,
                     r["original_answer"] = ans
                     r["structured_label"] = parsed.label if parsed else None
                 else:
-                    r["original_answer"] = generate_answer(
-                        prompt, tokenizer, model, device, max_new_tokens=15
+                    r["original_answer"] = generate_answer_no_think(
+                        prompt, tokenizer, model, device, max_new_tokens=15, blocked_ids=blocked_ids
                     )
             except Exception as e:  # noqa: BLE001
                 print(f"[GAGAL] baris {i + 1}: {e}")
