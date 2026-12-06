@@ -21,6 +21,7 @@ EXTRA_DIR = Path(__file__).resolve().parent
 EXTRA_MODELS = [
     ("Qwen/Qwen3.5-9B", "qwen3.5-9b"),
     ("mistralai/Ministral-3-8B-Instruct-2512", "ministral-3-8b"),
+    ("aisingapore/Qwen-SEA-LION-v5-9B", "sea-lion-v5-9b"),
 ]
 SIMS = ["cosine", "dot", "euclidean", "manhattan"]
 

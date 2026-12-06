@@ -28,6 +28,7 @@ from llm_inference.schema import parse_output  # noqa: E402
 EXTRA_MODELS = [
     ("Qwen/Qwen3.5-9B", "qwen3.5-9b"),
     ("mistralai/Ministral-3-8B-Instruct-2512", "ministral-3-8b"),
+    ("aisingapore/Qwen-SEA-LION-v5-9B", "sea-lion-v5-9b"),
 ]
 
 _PROMPT = (
