@@ -53,3 +53,9 @@ Thumbs.db
 
 # Teks skripsi referensi (bukan bagian dari repo eksperimen)
 SKRIPSI_*.txt
+
+# Data twit mentah, log server, dan output analisis (tidak di-commit)
+test_scenario2_dengan_analisis.csv
+extra-e3-*.txt
+extra/ringkasan_extra.csv
+analisis_kesalahan_elaborasi.md
