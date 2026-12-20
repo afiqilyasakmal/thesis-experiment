@@ -56,13 +56,10 @@ def normalize_answer(raw_answer):
     return "non_porno"
 
 
-INVALID_LABEL = "invalid_format"
-
-
 def structured_answer(raw_answer):
     parsed = parse_output(raw_answer)
     if parsed is None:
-        return INVALID_LABEL, False
+        return "non_porno", False
     return parsed.label, True
 
 

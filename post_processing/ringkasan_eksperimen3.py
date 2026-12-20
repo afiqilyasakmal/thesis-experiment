@@ -65,8 +65,6 @@ def load(path):
 
 
 def metrics(y_true, y_pred):
-    # labels=LABELS: prediksi "invalid_format" otomatis dihitung salah, tanpa
-    # membuat kunci "accuracy" hilang seperti pada classification_report.
     per_class = f1_score(y_true, y_pred, labels=LABELS, average=None, zero_division=0)
     return {
         "accuracy": accuracy_score(y_true, y_pred),
