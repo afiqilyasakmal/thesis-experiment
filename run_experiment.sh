@@ -1,59 +1,19 @@
 #!/usr/bin/env bash
-# =============================================================================
-# run_experiment.sh
-# ================
-# Otomasi seluruh alur eksperimen klasifikasi teks 4 label (IndoNLU P2 sken 2):
-#   Tahap 0  : generate contoh few-shot (generate_examples.py [random] atau
-#              generate_examples_bert.py [BERT-similarity])
-#   Tahap 1  : inferensi LLM (llm_inference/main.py) — 5 model x {zero, few, few-bert}
-#   Tahap 2  : pembersihan + evaluasi (post_processing/evaluate.py)
-#
-# Pemakaian (dari folder experiment/ atau dari mana pun):
-#   ./run_experiment.sh                # generate (jika perlu) + zero + few + eval
-#   ./run_experiment.sh zero           # hanya zero-shot (inferensi + eval)
-#   ./run_experiment.sh few            # hanya few-shot random (inferensi + eval)
-#   ./run_experiment.sh bert           # hanya few-shot BERT-similarity (inferensi + eval)
-#   ./run_experiment.sh infer          # hanya inferensi (zero + few random)
-#   ./run_experiment.sh eval           # hanya evaluasi (zero + few random)
-#   ./run_experiment.sh generate       # hanya generate contoh few-shot (random)
-#   ./run_experiment.sh generate-bert  # hanya generate contoh few-shot (BERT, semua sim)
-#   ./run_experiment.sh all            # random (zero + few); TANPA BERT
-#   ./run_experiment.sh all bert       # random + BERT sekaligus
-#
-# Variabel lingkungan (opsional, bisa digabung dengan argumen di atas):
-#   HF_TOKEN="hf_xxx"   token HuggingFace untuk model gated (Llama-3.1-8B)
-#   DEVICE=cuda         device: cuda / cpu (default cuda)
-#   NUM_EXAMPLES=5      jumlah contoh few-shot per label (default 5)
-#   FORCE=1             ulang langkah walau output-nya sudah ada
-#   DRY_RUN=1           hanya cetak perintah, tanpa eksekusi
-#   STOP_ON_ERROR=1     berhenti total saat ada langkah gagal (default: lanjut)
-#   OUTPUT_MODE=structured  Eksperimen 3 (Pydantic + constrained decoding) -> output_pydantic/
-# =============================================================================
-
 set -uo pipefail
-
-# Pastikan working directory = folder tempat script ini berada (folder experiment/),
-# supaya path relatif dataset/ & output/ selalu benar dari mana pun dijalankan.
 cd "$(dirname "$0")"
 
-# ---------------------------------------------------------------------------
-# Konfigurasi (override lewat environment variable)
-# ---------------------------------------------------------------------------
 HF_TOKEN="${HF_TOKEN:-}"
 DEVICE="${DEVICE:-cuda}"
 NUM_EXAMPLES="${NUM_EXAMPLES:-5}"
 SEED="${SEED:-42}"
 BERT_MODEL="${BERT_MODEL:-indobenchmark/indobert-large-p2}"
 FORCE="${FORCE:-0}"
-# OUTPUT_MODE=free        -> Eksperimen 1 & 2 (teks bebas), hasil di output/
-# OUTPUT_MODE=structured  -> Eksperimen 3 (JSON Pydantic + constrained decoding),
-#                            hasil di output_pydantic/ (folder terpisah, supaya
-#                            hasil lama tidak tertimpa / tidak ter-skip).
+
 OUTPUT_MODE="${OUTPUT_MODE:-free}"
 case "$OUTPUT_MODE" in
   free)       DEFAULT_OUT_DIR="output" ;;
   structured) DEFAULT_OUT_DIR="output_pydantic" ;;
-  *) echo "OUTPUT_MODE harus 'free' atau 'structured' (sekarang: $OUTPUT_MODE)" >&2; exit 2 ;;
+  *) echo "OUTPUT_MODE must be 'free' or 'structured' (got: $OUTPUT_MODE)" >&2; exit 2 ;;
 esac
 OUT_DIR="${OUT_DIR:-$DEFAULT_OUT_DIR}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -63,13 +23,8 @@ TEST_CSV="dataset/test.csv"
 TRAIN_CSV="dataset/train.csv"
 EXAMPLES_JSONL="dataset/test_with_example.jsonl"
 
-# Fungsi similaritas untuk varian BERT (generate_examples_bert.py).
 SIM_FUNCTIONS=(cosine dot euclidean manhattan)
 
-# ---------------------------------------------------------------------------
-# Pemetaan model: dua array paralel (repo HuggingFace -> slug nama file).
-# Urutan sama persis dengan MODEL_LIST di config.py.
-# ---------------------------------------------------------------------------
 REPOS=(
   "mistralai/Mistral-7B-Instruct-v0.3"
   "meta-llama/Llama-3.1-8B-Instruct"
@@ -85,42 +40,27 @@ SLUGS=(
   "sahabatai-8b"
 )
 
-# Model yang gated (wajib --hf_token saat inferensi).
 GATED_REPO="meta-llama/Llama-3.1-8B-Instruct"
 
 usage() {
   cat <<'EOF'
-Pemakaian:
-  ./run_experiment.sh [tahap ...]
+Usage:
+  ./run_experiment.sh [stage ...]
 
-Tahap (boleh digabung; tanpa argumen = "all"):
-  generate|gen         generate contoh few-shot RANDOM (dataset/test_with_example.jsonl)
-  generate-bert|genb   generate contoh few-shot BERT (dataset/test_with_example_bert_<sim>.jsonl)
-  infer                inferensi saja (zero + few random)
-  zero                 zero-shot: inferensi + evaluasi
-  few                  few-shot random: inferensi + evaluasi
-  bert                 few-shot BERT-similarity: inferensi + evaluasi (4 sim_function)
-  eval                 evaluasi saja (zero + few random)
-  all                  random: generate + zero + few + eval (TANPA BERT)
+Stages (can be combined; no args = "all"):
+  generate|gen         generate random few-shot examples
+  generate-bert|genb   generate BERT few-shot examples (all similarities)
+  infer                inference only (zero + few random)
+  zero                 zero-shot: inference + evaluation
+  few                  few-shot random: inference + evaluation
+  bert                 few-shot BERT: inference + evaluation (4 similarities)
+  eval                 evaluation only (zero + few random)
+  all                  random: generate + zero + few + eval (no BERT)
 
-Contoh gabungan:
-  ./run_experiment.sh all bert     # random + BERT sekaligus
-
-Variabel lingkungan (opsional):
-  HF_TOKEN="hf_xxx"        token gated model (Llama-3.1-8B)
-  DEVICE=cuda              cuda / cpu
-  NUM_EXAMPLES=5           contoh per label (few-shot)
-  BERT_MODEL="..."         model SentenceTransformer (default indobenchmark/indobert-large-p2)
-  FORCE=1                  ulang walau output sudah ada
-  DRY_RUN=1                hanya cetak perintah tanpa eksekusi
-  STOP_ON_ERROR=1          berhenti saat langkah gagal
-  OUTPUT_MODE=structured   Eksperimen 3: JSON Pydantic + constrained decoding (hasil di output_pydantic/)
+Env (optional): HF_TOKEN, DEVICE, NUM_EXAMPLES, BERT_MODEL, FORCE, DRY_RUN, STOP_ON_ERROR, OUTPUT_MODE
 EOF
 }
 
-# ---------------------------------------------------------------------------
-# Pemilihan tahap yang dijalankan
-# ---------------------------------------------------------------------------
 RUN_GENERATE=0; RUN_GENERATE_BERT=0
 RUN_INFER_ZERO=0; RUN_INFER_FEW=0; RUN_BERT=0
 RUN_EVAL_ZERO=0;  RUN_EVAL_FEW=0
@@ -140,21 +80,17 @@ for arg in "$@"; do
     bert)         RUN_GENERATE_BERT=1; RUN_BERT=1 ;;
     eval)         RUN_EVAL_ZERO=1;  RUN_EVAL_FEW=1 ;;
     -h|--help|help) usage; exit 0 ;;
-    *) echo "Argumen tak dikenal: $arg (jalankan '$0 --help' untuk bantuan)" >&2; exit 2 ;;
+    *) echo "Unknown arg: $arg (run '$0 --help')" >&2; exit 2 ;;
   esac
 done
 
-# ---------------------------------------------------------------------------
-# Helper
-# ---------------------------------------------------------------------------
 FAILED=()
 N_SKIP=0
-INFER_TIMES=()   # akumulasi "slug|mode|start|end|durasi_detik" tiap inferensi (untuk ringkasan akhir)
+INFER_TIMES=()
 
 log()  { printf '\n\033[1;34m=== %s ===\033[0m\n' "$1"; }
-warn() { printf '\033[1;33m[perhatian]\033[0m %s\n' "$1"; }
+warn() { printf '\033[1;33m[warning]\033[0m %s\n' "$1"; }
 
-# Format durasi (detik) menjadi "1h02m03s" / "2m05s" / "7s".
 fmt_dur() {
   local s=$1 h m
   h=$((s / 3600)); m=$(((s % 3600) / 60)); s=$((s % 60))
@@ -163,7 +99,6 @@ fmt_dur() {
   else printf '%ds' "$s"; fi
 }
 
-# Jalankan satu perintah. Gagal -> dicatat, lanjut (atau berhenti bila STOP_ON_ERROR=1).
 run() {
   local desc="$1"; shift
   if [ "$DRY_RUN" = "1" ]; then
@@ -175,7 +110,7 @@ run() {
   if "$@"; then
     return 0
   fi
-  printf '\033[1;31m  !! GAGAL: %s\033[0m\n' "$desc" >&2
+  printf '\033[1;31m  !! FAILED: %s\033[0m\n' "$desc" >&2
   FAILED+=("$desc")
   if [ "$STOP_ON_ERROR" = "1" ]; then
     exit 1
@@ -183,43 +118,35 @@ run() {
   return 1
 }
 
-# Seperti run(), tapi lewati bila file output sudah ada (kecuali FORCE=1).
 step() {
   local out="$1" desc="$2"; shift 2
   if [ -f "$out" ] && [ "$FORCE" != "1" ]; then
-    printf '  [skip] sudah ada: %s\n' "$out"
+    printf '  [skip] already exists: %s\n' "$out"
     N_SKIP=$((N_SKIP + 1))
     return 0
   fi
   run "$desc" "$@"
 }
 
-# Path file contoh few-shot BERT untuk sebuah fungsi similaritas.
 bert_examples_file() {
   echo "dataset/test_with_example_bert_${1}.jsonl"
 }
 
-# ---------------------------------------------------------------------------
-# Ringkasan konfigurasi
-# ---------------------------------------------------------------------------
 printf '\033[1;32mrun_experiment.sh\033[0m — device=%s, num_examples=%s, seed=%s, bert_model=%s, output_mode=%s, out_dir=%s\n' \
   "$DEVICE" "$NUM_EXAMPLES" "$SEED" "$BERT_MODEL" "$OUTPUT_MODE" "$OUT_DIR"
-printf 'Model yang diproses:\n'
+printf 'Models to process:\n'
 for i in "${!REPOS[@]}"; do
   printf '  - %s  (slug: %s)\n' "${REPOS[$i]}" "${SLUGS[$i]}"
 done
 
 if { [ "$RUN_INFER_ZERO" = "1" ] || [ "$RUN_INFER_FEW" = "1" ]; } && [ -z "$HF_TOKEN" ]; then
-  warn "HF_TOKEN kosong. Model gated '$GATED_REPO' akan gagal unduh; set HF_TOKEN=... bila perlu."
+  warn "HF_TOKEN is empty. Gated model '$GATED_REPO' will fail to download; set HF_TOKEN=... if needed."
 fi
 
 mkdir -p "$OUT_DIR"
 
-# =============================================================================
-# TAHAP 0 — Generate contoh few-shot (sekali; juga dibutuhkan sebelum few-shot)
-# =============================================================================
 if [ "$RUN_GENERATE" = "1" ] || [ "$RUN_INFER_FEW" = "1" ]; then
-  step "$EXAMPLES_JSONL" "generate contoh few-shot" \
+  step "$EXAMPLES_JSONL" "generate few-shot examples" \
     python get_example/generate_examples.py \
       --train_file "$TRAIN_CSV" \
       --test_file "$TEST_CSV" \
@@ -228,11 +155,9 @@ if [ "$RUN_GENERATE" = "1" ] || [ "$RUN_INFER_FEW" = "1" ]; then
       --seed "$SEED"
 fi
 
-# Varian BERT: generate contoh few-shot berbasis similaritas semantik untuk tiap
-# fungsi similaritas (cosine/dot/euclidean/manhattan).
 if [ "$RUN_GENERATE_BERT" = "1" ] || [ "$RUN_BERT" = "1" ]; then
   for sim in "${SIM_FUNCTIONS[@]}"; do
-    step "$(bert_examples_file "$sim")" "generate contoh few-shot BERT-${sim}" \
+    step "$(bert_examples_file "$sim")" "generate BERT-$sim few-shot examples" \
       python get_example/generate_examples_bert.py \
         --train_file "$TRAIN_CSV" \
         --test_file "$TEST_CSV" \
@@ -243,9 +168,6 @@ if [ "$RUN_GENERATE_BERT" = "1" ] || [ "$RUN_BERT" = "1" ]; then
   done
 fi
 
-# =============================================================================
-# TAHAP 1 — Inferensi (5 model x {zero, few})
-# =============================================================================
 run_inference() {
   local idx="$1" repo="$2" ptype="$3" slug="$4"
   local in out desc
@@ -256,7 +178,7 @@ run_inference() {
     in="$EXAMPLES_JSONL"
     out="${OUT_DIR}/few_${slug}.jsonl"
   fi
-  desc="inferensi ${ptype}-shot (model $((idx+1))/${#REPOS[@]}): ${repo}"
+  desc="inference ${ptype}-shot (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   local cmd=(python llm_inference/main.py
     --input_file_path "$in"
@@ -272,7 +194,6 @@ run_inference() {
     cmd+=(--hf_token "$HF_TOKEN")
   fi
 
-  # Catat waktu mulai/selesai inferensi (diringkas jadi tabel di akhir script).
   local skipped=0 t0 t1 t0e t1e
   if [ -f "$out" ] && [ "$FORCE" != "1" ]; then skipped=1; fi
   t0=$(date '+%F %T'); t0e=$(date +%s)
@@ -291,15 +212,12 @@ for i in "${!REPOS[@]}"; do
   [ "$RUN_INFER_FEW"  = "1" ] && run_inference "$i" "$repo" few  "$slug"
 done
 
-# =============================================================================
-# TAHAP 2 — Evaluasi (5 model x {zero, few})
-# =============================================================================
 run_evaluate() {
   local idx="$1" repo="$2" ptype="$3" slug="$4"
   local in="${OUT_DIR}/${ptype}_${slug}.jsonl"
   local oj="${OUT_DIR}/${ptype}_${slug}_processed.jsonl"
   local oc="${OUT_DIR}/${ptype}_${slug}_report.csv"
-  local desc="evaluasi ${ptype}-shot (model $((idx+1))/${#REPOS[@]}): ${repo}"
+  local desc="evaluate ${ptype}-shot (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   step "$oc" "$desc" \
     python post_processing/evaluate.py \
@@ -317,15 +235,12 @@ for i in "${!REPOS[@]}"; do
   [ "$RUN_EVAL_FEW"  = "1" ] && run_evaluate "$i" "$repo" few  "$slug"
 done
 
-# =============================================================================
-# TAHAP 1b & 2b — Varian BERT-similarity (few-shot): inferensi + evaluasi
-# =============================================================================
 run_bert_inference() {
   local idx="$1" repo="$2" sim="$3" slug="$4"
   local in out desc
   in="$(bert_examples_file "$sim")"
   out="${OUT_DIR}/few_bert_${sim}_${slug}.jsonl"
-  desc="inferensi few-shot BERT-${sim} (model $((idx+1))/${#REPOS[@]}): ${repo}"
+  desc="inference few-shot BERT-${sim} (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   local cmd=(python llm_inference/main.py
     --input_file_path "$in"
@@ -347,7 +262,7 @@ run_bert_evaluate() {
   local in="${OUT_DIR}/few_bert_${sim}_${slug}.jsonl"
   local oj="${OUT_DIR}/few_bert_${sim}_${slug}_processed.jsonl"
   local oc="${OUT_DIR}/few_bert_${sim}_${slug}_report.csv"
-  local desc="evaluasi few-shot BERT-${sim} (model $((idx+1))/${#REPOS[@]}): ${repo}"
+  local desc="evaluate few-shot BERT-${sim} (model $((idx+1))/${#REPOS[@]}): ${repo}"
 
   step "$oc" "$desc" \
     python post_processing/evaluate.py \
@@ -374,17 +289,14 @@ if [ "$RUN_BERT" = "1" ]; then
   done
 fi
 
-# ---------------------------------------------------------------------------
-# Ringkasan waktu inferensi (per model & mode) — mudah dicopy-paste
-# ---------------------------------------------------------------------------
 if [ "${#INFER_TIMES[@]}" -gt 0 ]; then
-  printf '\n\033[1;36m=== WAKTU INFERENSI PER MODEL ===\033[0m\n'
-  printf '%-16s %-6s %-20s %-20s %-10s\n' "model" "mode" "start" "end" "durasi"
-  printf '%-16s %-6s %-20s %-20s %-10s\n' "-----" "----" "-----" "---" "------"
+  printf '\n\033[1;36m=== INFERENCE TIME PER MODEL ===\033[0m\n'
+  printf '%-16s %-6s %-20s %-20s %-10s\n' "model" "mode" "start" "end" "duration"
+  printf '%-16s %-6s %-20s %-20s %-10s\n' "-----" "----" "-----" "---" "--------"
   for row in "${INFER_TIMES[@]}"; do
     IFS='|' read -r slug ptype t0 t1 dur <<< "$row"
     if [ "$t0" = "SKIP" ]; then
-      printf '%-16s %-6s %s\n' "$slug" "$ptype" "SKIP (file sudah ada)"
+      printf '%-16s %-6s %s\n' "$slug" "$ptype" "SKIP (file already exists)"
     else
       printf '%-16s %-6s %-20s %-20s %-10s\n' \
         "$slug" "$ptype" "$t0" "$t1" "$(fmt_dur "$dur")"
@@ -392,15 +304,12 @@ if [ "${#INFER_TIMES[@]}" -gt 0 ]; then
   done
 fi
 
-# ---------------------------------------------------------------------------
-# Ringkasan akhir
-# ---------------------------------------------------------------------------
-printf '\n\033[1;32m=== SELESAI ===\033[0m\n'
-printf '  Langkah dilewati (output sudah ada): %d\n' "$N_SKIP"
+printf '\n\033[1;32m=== DONE ===\033[0m\n'
+printf '  Steps skipped (output already exists): %d\n' "$N_SKIP"
 if [ "${#FAILED[@]}" -gt 0 ]; then
-  printf '\033[1;31m  Langkah GAGAL (%d):\033[0m\n' "${#FAILED[@]}"
+  printf '\033[1;31m  FAILED steps (%d):\033[0m\n' "${#FAILED[@]}"
   for f in "${FAILED[@]}"; do printf '    - %s\n' "$f"; done
   exit 1
 fi
-printf '  Semua langkah berhasil.\n'
+printf '  All steps completed.\n'
 exit 0

@@ -1,20 +1,5 @@
-"""
-cek_tokenizer_structured.py
-===========================
-Pengecekan CEPAT (tanpa GPU, hanya tokenizer) sebelum menjalankan Eksperimen 3.
+"""Check tokenizers for structured output (no GPU needed)."""
 
-Untuk setiap model di config.MODEL_LIST, skrip ini:
-    1. memuat TOKENIZER saja (tidak memuat bobot model -> cepat, tanpa GPU),
-    2. membangun prompt structured asli dari data uji (zero-shot & few-shot),
-    3. memastikan keempat output valid ({"label":"..."}) bisa di-tokenisasi dan
-       di-decode kembali dengan benar (dasar constrained decoding),
-    4. mencetak deretan token tiap label + panjang maksimum (= max_new_tokens - 1).
-
-Cara pakai (dari folder experiment/):
-    HF_TOKEN=hf_xxx python cek_tokenizer_structured.py
-"""
-
-import json
 import os
 import sys
 from pathlib import Path
@@ -36,7 +21,6 @@ from llm_inference.schema import CANDIDATE_OUTPUTS  # noqa: E402
 
 
 def contoh_prompt():
-    """Ambil beberapa prompt structured asli dari dataset (few-shot bila file contoh ada)."""
     prompts = []
     test = read_input("dataset/test.csv")[:3]
     for r in test:
@@ -61,7 +45,7 @@ def main():
             tok = AutoTokenizer.from_pretrained(model_name, token=hf_token)
             print(f"eos_token={tok.eos_token!r} (id={tok.eos_token_id})")
             if tok.eos_token_id is None:
-                raise ValueError("tokenizer tidak punya eos_token_id")
+                raise ValueError("tokenizer has no eos_token_id")
             metode_semua = set()
             for i, (ptype, prompt) in enumerate(prompts):
                 prompt_ids = tok([prompt], return_tensors=None)["input_ids"][0]
@@ -72,12 +56,12 @@ def main():
                     for cand, seq in zip(CANDIDATE_OUTPUTS, seqs):
                         pieces = [tok.decode([t]) for t in seq]
                         print(f"  {cand:38s} -> {len(seq):2d} token {pieces}")
-                    print(f"  max_new_tokens otomatis = {trie.max_len + 1}")
-            print(f"  metode tokenisasi: {sorted(metode_semua)} pada {len(prompts)} prompt  -> OK")
-        except Exception as e:  # lanjut ke model berikutnya, tapi tandai gagal
+                    print(f"  auto max_new_tokens = {trie.max_len + 1}")
+            print(f"  tokenization method: {sorted(metode_semua)} on {len(prompts)} prompts  -> OK")
+        except Exception as e:
             semua_ok = False
-            print(f"  !! GAGAL: {type(e).__name__}: {e}")
-    print("\nHASIL:", "SEMUA OK" if semua_ok else "ADA YANG GAGAL (lihat di atas)")
+            print(f"  !! FAILED: {type(e).__name__}: {e}")
+    print("\nRESULT:", "ALL OK" if semua_ok else "SOME FAILED (see above)")
     sys.exit(0 if semua_ok else 1)
 
 
